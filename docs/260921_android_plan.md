@@ -67,6 +67,10 @@ Source set'ы введены на этапе 1б: `commonMain` (платформ
 | 5. Звук | `AudioRecord` (запись), `MediaPlayer` (MIDI), `AudioTrack` (WAV) | Запись с микрофона и прослушивание работают | реализации написаны 2026-09-22 (`AndroidAudio.kt`, `AndroidCapture.kt`); проверка на устройстве — за А.М. |
 | 6. Проверка | На устройстве или эмуляторе | Приёмка А.М. | не начат |
 
+**Ближайшая очередь спринта (2026-11-12):** OQ-A01 «Android: микрофон не
+подключается» и OQ-A02 «Android 17: верх экрана невидим» (`docs/backlog.md`) —
+закрыть до приёмки этапов 5–6.
+
 ## 4а. Этап 4 — разбиение и решения (составлено 2026-09-22)
 
 Разведка перед переносом интерфейса: платформенные точки сосредоточены в пяти файлах. `App.kt` — `java.awt.FileDialog`, `javax.swing.JFileChooser/JOptionPane`, `java.awt.Desktop`, `ProcessBuilder`, `com.v2m.app.resources` (`Res.readBytes`), `System.getProperty("user.home")` (начальные каталоги диалогов и временный MIDI). `Main.kt` — `javax.sound.midi`, `ProcessBuilder` (midicsv/MuseScore), Skia (самотест). `MidiPlayer.kt`, `WavPlayer.kt`, `NativeCapture.kt` — `javax.sound.*` и ALSA. `SpectrogramView.kt` — Skia напрямую (`org.jetbrains.skia.Bitmap` в `spectrogramBitmap`, строка 70). Compose в `:shared` пока не подключён вовсе; `composeResources` (5 svg + 2 mid, 11 КБ) лежат в `:desktopApp`.
