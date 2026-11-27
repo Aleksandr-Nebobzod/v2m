@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,6 +41,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.v2m.app.resources.Res
@@ -146,7 +148,16 @@ private fun Collapsible(
 
 @Composable
 @OptIn(ExperimentalMaterialApi::class) // RangeSlider (билд #46)
-fun App(closeGuard: CloseGuard = CloseGuard()) {
+fun App(
+    closeGuard: CloseGuard = CloseGuard(),
+    // Android: запрос открытия ☰-панели из пункта ActionBar (0 — нет запроса);
+    // на Android кнопка в общем экране скрыта (showMenuButton = false).
+    menuRequest: Int = 0,
+    showMenuButton: Boolean = true,
+    // Платформенные вставки (Android: статус-бар, ActionBar, навигационная
+    // полоса; OQ-A02). Поверхность Surface по-прежнему закрашивает весь экран.
+    contentInsets: Modifier = Modifier,
+) {
     val prefs = remember { Preferences.load() }
     var darkTheme by remember { mutableStateOf(prefs.darkTheme) } // ☰-меню «Вид»: тёмная тема
     MaterialTheme(colors = if (darkTheme) darkColors() else lightColors()) {
@@ -182,6 +193,9 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
         var instrument by remember { mutableStateOf(prefs.instrument ?: (prefs.params.program + 1).coerceIn(1, 128)) } // 1..128 (GM)
         var clef by remember { mutableStateOf(prefs.clef) } // 0 = G (скрипичный), 1 = F (басовый); экспорт MusicXML
         var anacrusis by remember { mutableStateOf(prefs.anacrusis) } // затакт: неполный первый такт из N восьмых, 0..8, 0 = выкл (Р5)
+        // Текст поля «Затакт» — в состоянии экрана, чтобы сбрасывать его
+        // при смене входного файла вместе с anacrusis (п. «г.1» 2026-11-15)
+        var anacrusisText by remember { mutableStateOf(anacrusis.toString()) }
         var listenExternal by remember { mutableStateOf(prefs.listenExternal) } // «Слушать»: false = встроенный плеер, true = внешняя программа
         // Выходная громкость MIDI (билд #51, п.2 приёмки #50: «сейчас
         // субъективно громкость миди на 20 % ниже чем WAV»): CC7 каналов
@@ -199,7 +213,9 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
         // (override) wins, otherwise the last auto-detected value is shown
         // ("авто" before the first transcription).
         var finalTempoOverride by remember { mutableStateOf<Double?>(null) }
-        var finalTempoText by remember { mutableStateOf(Strings.auto) }
+        // Пусто = авто (подсказка «Авто» в поле): текст редактируется как есть,
+        // иначе промежуточный ввод отбрасывается и поле «залипает» (2026-11-14)
+        var finalTempoText by remember { mutableStateOf("") }
         var finalTempoDetected by remember { mutableStateOf(Strings.auto) }
         var finalSizeOverride by remember { mutableStateOf<Pair<Int, Int>?>(null) }
         var finalSizeDetected by remember { mutableStateOf(Strings.auto) }
@@ -213,6 +229,9 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
         // WavPlayer; playPosSec — текущая позиция любого воспроизведения
         // (п.5: индикатор от начала + полоска канваса), -1 = ничего не играет
         var recPlaying by remember { mutableStateOf(false) }
+        // ▶ во время записи: остановить захват, а прослушивание начать, когда
+        // данные записи будут готовы (дефект 2026-11-14, п. «а»)
+        var playAfterStop by remember { mutableStateOf(false) }
         var playPosSec by remember { mutableStateOf(-1f) }
         // «Звучание»: 0 = «Спектр» (спектрограмма входа, билд #47 — первая,
         // имя — билд #49), 1 = «Кванты» (ритмика, Вход), 2 = «Тоны» (мелодика, Выход),
@@ -435,6 +454,18 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
             onDispose { closeGuard.confirm = null }
         }
 
+        /** Новый входной материал (загрузка или запись): экспортные значения
+         *  прошлого входа не наследуются. Финальный темп берётся из ручного
+         *  темпа секции «Ритмика» (0 = авто), затакт сбрасывается (п. «г.1»). */
+        fun resetForNewInput() {
+            val bpm = params.tempoBpm
+            finalTempoOverride = if (bpm > 0f) bpm.toDouble() else null
+            finalTempoText = if (bpm > 0f) fmt(bpm.toDouble(), 0) else ""
+            finalTempoDetected = Strings.auto
+            anacrusis = 0
+            anacrusisText = "0"
+        }
+
         fun chooseWav() {
             // Билд #57 (п.2а приёмки #56): «Сохранить?» — сразу по нажатию, до
             // диалога выбора файла (было — после: файл выбирался, потом
@@ -449,6 +480,8 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                     wavDurSec = wavDurationSec(bytes) // для таймера в покое (замечание «б» приёмки #44)
                     rec = null; recName = null; recSaved = false // явный выбор файла отменяет непосохранённую запись
                     Platform.wav.stop(); recPlaying = false // и её воспроизведение (п.1 приёмки #43)
+                    // Новый материал: темп экспорта — из «Ритмики», затакт → 0
+                    resetForNewInput()
                     error = null
                     lastWavDir = picked.dirKey
                     savePrefs()
@@ -557,6 +590,9 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                     Log.d("rec", "запись готова: ${result.pcm.size} сэмплов ≈ " +
                         "${result.pcm.size / result.sr} с")
                     rec = result
+                    // Новая запись — новый материал: темп экспорта из
+                    // «Ритмики», затакт → 0 (п. «г.1» 2026-11-15)
+                    resetForNewInput()
                     // Имя уже назначено при старте записи (замечание 3а
                     // приёмки #43) — после успеха не меняется.
                     recSaved = false
@@ -682,7 +718,9 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                     } else {
                         val song = runCatching { parseMidiSong(bytes) }.getOrNull()
                         if (song != null) {
-                            finalTempoDetected = fmt(song.tempoBpm, 1)
+                            // Целое представление: поле принимает только цифры
+                            // (с «120.0» редактирование невозможно, 2026-11-14)
+                            finalTempoDetected = fmt(song.tempoBpm, 0)
                             if (finalTempoOverride == null) finalTempoText = finalTempoDetected
                             finalSizeDetected = "${song.tsNum}/${song.tsDen}"
                         }
@@ -744,6 +782,7 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
             }
             if (playing) { // повторное нажатие во время звучания — остановка
                 Platform.midi.stop()
+                playing = false // stop() не вызывает onEnd: сбрасываем сами
                 return
             }
             val err = Platform.midi.play(midi) { playing = false }
@@ -757,8 +796,16 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
          *  [listen] умолкает, чтобы версия и запись не звучали вместе. */
         fun recListen() {
             error = null
+            // Во время записи ▶ сначала останавливает захват; прослушивание
+            // стартует по готовности данных (эффект ниже)
+            if (recPhase == RecPhase.Recording) {
+                playAfterStop = true
+                capture?.stop()
+                return
+            }
             if (recPlaying) {
                 Platform.wav.stop()
+                recPlaying = false // stop() не вызывает onEnd: сбрасываем сами
                 return
             }
             val ps = rec?.let { it.pcm to it.sr }
@@ -775,6 +822,15 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
             playing = false
             val err = Platform.wav.play(ps.first, ps.second) { recPlaying = false }
             if (err == null) recPlaying = true else error = err
+        }
+
+        // ▶, нажатый во время записи: захват остановлен; когда эффект записи
+        // переводит фазу в Idle (данные уже в rec), играем готовую запись.
+        LaunchedEffect(recPhase, playAfterStop) {
+            if (recPhase == RecPhase.Idle && playAfterStop) {
+                playAfterStop = false
+                if (rec != null) recListen()
+            }
         }
 
         /** Play one of the bundled sound samples, transformed per the
@@ -939,7 +995,13 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
         // Surface paints the theme background and sets the content color
         // (dark theme: text/icons switch to the light-on-dark palette).
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colors.background) {
-        Box(Modifier.fillMaxSize()) {
+        // BoxWithConstraints — ради maxHeight: высота ☰-панели ограничена
+        // окном (дефект 2026-11-14, п. «б»)
+        BoxWithConstraints(Modifier.fillMaxSize().then(contentInsets)) {
+            // Узкий экран (телефон; 2026-11-27 — Pixel 9a, 376 dp, font_scale
+            // 1.3): строки из кнопок и полей не помещаются в один ряд —
+            // поля и флаги переносятся на отдельную строку.
+            val compact = maxWidth < 600.dp
             Column(Modifier.fillMaxSize()) {
                 // Scrollable content area (buttons stick to the bottom)
                 Column(
@@ -978,7 +1040,13 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                     // приёмки #44); повторное нажатие — стоп (иконка ▢)
                     val recPlayIcon = if (recPlaying) Icons.Stop else Icons.Play
                     OutlinedButton(onClick = ::recListen,
-                        enabled = (rec != null || wavBytes != null) && !busy && recPhase == RecPhase.Idle,
+                        // Во время записи кнопка активна: останавливает захват
+                        // и проигрывает готовую запись (п. «а» 2026-11-14);
+                        // в отсчёте недоступна — захват ещё не начат.
+                        enabled = !busy && (
+                            (recPhase == RecPhase.Idle && (rec != null || wavBytes != null)) ||
+                                (recPhase == RecPhase.Recording && capture != null)
+                            ),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier.height(CtrlHeight).semantics {
                             contentDescription =
@@ -992,20 +1060,43 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                 // приёмки #45; раньше был TextField — рамка вокруг поля): показ
                 // имени выбранного файла — пока имя не задано записью (recName);
                 // правка пишет recName (для [Сохранить] и транскрипта)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = ::chooseWav, enabled = !busy && recPhase == RecPhase.Idle) {
-                        Text(Strings.wavButton)
-                    }
+                val fileNameField: @Composable (Modifier) -> Unit = { m ->
                     // TextField → InlineField (билд #46): placeholder показывает
                     // «нет файла», но пустую строку не навязывает — как у затакта
                     InlineField(value = recName ?: wavName ?: "",
                         onValueChange = { recName = it },
-                        modifier = Modifier.weight(1f),
+                        modifier = m,
                         placeholder = Strings.noFile)
+                }
+                val chooseWavButton: @Composable () -> Unit = {
+                    Button(onClick = ::chooseWav, enabled = !busy && recPhase == RecPhase.Idle) {
+                        Text(Strings.wavButton)
+                    }
+                }
+                val saveRecordingButton: @Composable () -> Unit = {
                     Button(onClick = ::saveRecording,
                         enabled = rec != null && !recSaved && !busy && recPhase == RecPhase.Idle) {
                         Text(Strings.saveLabel)
+                    }
+                }
+                // Узкий экран: кнопки в ряд, поле имени — во всю ширину ниже
+                // (иначе остаток ряда ~40 px и placeholder идёт столбиком).
+                if (compact) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            chooseWavButton()
+                            Spacer(Modifier.weight(1f))
+                            saveRecordingButton()
+                        }
+                        fileNameField(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        chooseWavButton()
+                        fileNameField(Modifier.weight(1f))
+                        saveRecordingButton()
                     }
                 }
 
@@ -1014,10 +1105,9 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                 // [Сохранить] прижат к правому краю строки (замечание А.М.
                 // 2026-09-06: «поле имя и линк [Сохранить] переставить
                 // местами, [Сохранить] — в конец экрана»).
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(Strings.presetLabel, style = MaterialTheme.typography.body2)
-                    var presetMenuOpen by remember { mutableStateOf(false) }
-                    var presetChoicesNow by remember { mutableStateOf(listOf<Preset>()) }
+                var presetMenuOpen by remember { mutableStateOf(false) }
+                var presetChoicesNow by remember { mutableStateOf(listOf<Preset>()) }
+                val presetOpenButton: @Composable () -> Unit = {
                     TextButton(onClick = { presetChoicesNow = presetChoices(); presetMenuOpen = true }) {
                         Text(Strings.presetOpen + " ▾", style = MaterialTheme.typography.body2)
                     }
@@ -1031,9 +1121,32 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                             }
                         }
                     }
+                }
+                val presetNameField: @Composable (Modifier) -> Unit = { m ->
                     InlineField(value = presetNameText, onValueChange = { presetNameText = it },
-                        modifier = Modifier.weight(1f).widthIn(min = 80.dp))
+                        modifier = m)
+                }
+                val savePresetButton: @Composable () -> Unit = {
                     TextButton(onClick = ::savePreset) { Text(Strings.saveLabel, style = MaterialTheme.typography.body2) }
+                }
+                if (compact) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(Strings.presetLabel, style = MaterialTheme.typography.body2)
+                            presetOpenButton()
+                            Spacer(Modifier.weight(1f))
+                            savePresetButton()
+                        }
+                        presetNameField(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(Strings.presetLabel, style = MaterialTheme.typography.body2)
+                        presetOpenButton()
+                        presetNameField(Modifier.weight(1f).widthIn(min = 80.dp))
+                        savePresetButton()
+                    }
                 }
 
                 // 0. Обработка — аудиоэффекты перед моделью (билд #50, пп.6–9
@@ -1108,9 +1221,18 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                             ParamSlider(Strings.shiftLabel, params.globalShift, "globalShift", Modifier.weight(1f)) { params = params.copy(globalShift = it) }
                             ParamSlider(Strings.snapLabel, params.modeSnap, "modeSnap", Modifier.weight(1f)) { params = params.copy(modeSnap = it) }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            ParamCheck(Strings.melodiaLabel, params.useMelodiaTrick, "useMelodiaTrick") { params = params.copy(useMelodiaTrick = it) }
-                            ParamCheck(Strings.bendsLabel, params.includePitchBends, "includePitchBends") { params = params.copy(includePitchBends = it) }
+                        // Узкий экран: флаги столбиком, иначе второй сжимается
+                        // до одного символа в строке
+                        if (compact) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                ParamCheck(Strings.melodiaLabel, params.useMelodiaTrick, "useMelodiaTrick") { params = params.copy(useMelodiaTrick = it) }
+                                ParamCheck(Strings.bendsLabel, params.includePitchBends, "includePitchBends") { params = params.copy(includePitchBends = it) }
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                ParamCheck(Strings.melodiaLabel, params.useMelodiaTrick, "useMelodiaTrick") { params = params.copy(useMelodiaTrick = it) }
+                                ParamCheck(Strings.bendsLabel, params.includePitchBends, "includePitchBends") { params = params.copy(includePitchBends = it) }
+                            }
                         }
                     }
                 }
@@ -1346,14 +1468,18 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                                     val key = effectiveKey(v.report)
                                     val rows = buildRows(song)
                                     SelectionContainer {
-                                        LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                                            item {
+                                        // Таблица — одна строка на ноту; на узком экране
+                                        // (font_scale 1.3) строка шире окна: прокрутка
+                                        // по горизонтали сохраняет колонки, а не рвёт их
+                                        // переносом (дефект 2026-11-28).
+                                        Box(Modifier.heightIn(max = 300.dp)
+                                            .horizontalScroll(rememberScrollState())) {
+                                            Column(Modifier.verticalScroll(rememberScrollState())) {
                                                 Text(Strings.notesHeader,
                                                      fontFamily = FontFamily.Monospace,
                                                      style = MaterialTheme.typography.body2,
                                                      color = MaterialTheme.colors.onSurface)
-                                            }
-                                            items(rows) { r ->
+                                                rows.forEach { r ->
                                                 // The absolute position in quarters is kept; the bar
                                                 // grid is re-computed under the effective signature
                                                 // (the export override or the detected one). The row
@@ -1407,6 +1533,7 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                                                             if (rowPressed) MaterialTheme.colors.primary.copy(alpha = 0.15f)
                                                             else Color.Transparent)
                                                 )
+                                                }
                                             }
                                         }
                                     }
@@ -1423,28 +1550,27 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                 Collapsible(Strings.secExport, sectionState("export", true),
                     { setSection("export", it) }) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(Strings.finalTempoLabel, style = MaterialTheme.typography.body2)
+                        var sizeMenuOpen by remember { mutableStateOf(false) }
+                        val tempoField: @Composable (Modifier) -> Unit = { m ->
                             InlineField(
                                 value = finalTempoText,
                                 onValueChange = { s ->
-                                    // Пустой ввод разрешён (стирание, замечание 10);
-                                    // принимается только целое 0..300.
-                                    if (s.isEmpty()) {
-                                        finalTempoText = ""
-                                    } else {
-                                        val v = s.toIntOrNull()
-                                        if (v != null && v in 0..300) {
-                                            finalTempoText = v.toString()
-                                            finalTempoOverride = if (v > 0) v.toDouble() else null
-                                        }
-                                    }
+                                    // Текст принимается как введён (только цифры):
+                                    // промежуточные значения не отбрасываются,
+                                    // иначе курсор двигается, а текст стоит
+                                    // (дефект 2026-11-14). Override — только
+                                    // для целого 1..300, иначе автодетект.
+                                    val digits = s.filter { it.isDigit() }
+                                    finalTempoText = digits
+                                    val v = digits.toIntOrNull()
+                                    finalTempoOverride =
+                                        if (v != null && v in 1..300) v.toDouble() else null
                                 },
-                                modifier = Modifier.width(64.dp),
+                                modifier = m,
+                                placeholder = Strings.auto,
                             )
-                            Text(Strings.bpmUnit, style = MaterialTheme.typography.body2)
-                            Text(Strings.finalSizeLabel, style = MaterialTheme.typography.body2)
-                            var sizeMenuOpen by remember { mutableStateOf(false) }
+                        }
+                        val sizePicker: @Composable () -> Unit = {
                             TextButton(onClick = { sizeMenuOpen = true }) {
                                 Text(
                                     finalSizeOverride?.let { "${it.first}/${it.second}" } ?: finalSizeDetected,
@@ -1462,6 +1588,29 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                                         Text(name, style = MaterialTheme.typography.body2)
                                     }
                                 }
+                            }
+                        }
+                        // Узкий экран: темп и размер — двумя строками, иначе
+                        // метка «Размер:» сжимается до переноса по слогам
+                        if (compact) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(Strings.finalTempoLabel, style = MaterialTheme.typography.body2)
+                                    tempoField(Modifier.width(64.dp))
+                                    Text(Strings.bpmUnit, style = MaterialTheme.typography.body2)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(Strings.finalSizeLabel, style = MaterialTheme.typography.body2)
+                                    sizePicker()
+                                }
+                            }
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(Strings.finalTempoLabel, style = MaterialTheme.typography.body2)
+                                tempoField(Modifier.width(64.dp))
+                                Text(Strings.bpmUnit, style = MaterialTheme.typography.body2)
+                                Text(Strings.finalSizeLabel, style = MaterialTheme.typography.body2)
+                                sizePicker()
                             }
                         }
 
@@ -1488,19 +1637,18 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                         // предпрослушиванию.
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(Strings.anacrusisLabel, style = MaterialTheme.typography.body2)
-                            var text by remember { mutableStateOf(anacrusis.toString()) }
                             InlineField(
-                                value = text,
+                                value = anacrusisText,
                                 onValueChange = { s ->
                                     // Пустой ввод разрешён (замечание 10: затакт
                                     // не давал стереть значение); принимается
                                     // только целое 0..8 (0 = выкл).
                                     if (s.isEmpty()) {
-                                        text = ""
+                                        anacrusisText = ""
                                     } else {
                                         val v = s.toIntOrNull()
                                         if (v != null && v in 0..8) {
-                                            text = v.toString()
+                                            anacrusisText = v.toString()
                                             anacrusis = v
                                         }
                                     }
@@ -1619,6 +1767,9 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
             // «Слушать» также несёт аттенюатор MIDI (билд #51, п.2 приёмки #50);
             // «Гистограмма» — the t-scale slider (замечание 7).
             var menuOpen by remember { mutableStateOf(false) }
+            // Android: пункт ActionBar инкрементирует menuRequest — повторный
+            // тап по ☰ закрывает панель (п. «в.1» 2026-11-15)
+            LaunchedEffect(menuRequest) { if (menuRequest > 0) menuOpen = !menuOpen }
             // Открытый инфо-диалог меню (замечание А.М. 2026-09-06, 7)
             var infoDlg by remember { mutableStateOf<InfoDlg?>(null) }
             // Диалог «Автор» (билд #38, замечание «б»): имя автора файла
@@ -1628,8 +1779,10 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
             var authorDlgText by remember { mutableStateOf("") }
             // Диалог «Гамма» (п.1 приёмки #48): выбор гаммы спектрограммы
             var gammaDlg by remember { mutableStateOf(false) }
-            SoundButton(Icons.Menu, { menuOpen = true },
-                Modifier.align(Alignment.TopEnd).size(36.dp))
+            if (showMenuButton) {
+                SoundButton(Icons.Menu, { menuOpen = true },
+                    Modifier.align(Alignment.TopEnd).size(36.dp))
+            }
             if (menuOpen) {
                 // Click-catcher: any click outside the panel closes the menu
                 // (no visual scrim — the panel appears to float)
@@ -1637,12 +1790,21 @@ fun App(closeGuard: CloseGuard = CloseGuard()) {
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null) { menuOpen = false })
                 Surface(
-                    // Ширина панели — 2/3 ширины окна (замечание 1)
-                    Modifier.align(Alignment.TopEnd).padding(top = 44.dp).fillMaxWidth(2f / 3f),
+                    // Ширина панели — 2/3 ширины окна (замечание 1); высота
+                    // ограничена окном, содержимое прокручивается (п. «б»
+                    // 2026-11-14). Отступ сверху — запас под плавающую ☰; с
+                    // ActionBar (Android, showMenuButton = false) кнопка скрыта,
+                    // и отступ не нужен (дефект 2026-11-28).
+                    Modifier.align(Alignment.TopEnd)
+                        .padding(top = if (showMenuButton) 44.dp else 0.dp)
+                        .fillMaxWidth(2f / 3f).heightIn(max = maxHeight),
                     shape = MaterialTheme.shapes.medium,
                     elevation = 6.dp,
                 ) {
-                    Column(Modifier.padding(vertical = 4.dp)) {
+                    Column(
+                        Modifier.padding(vertical = 4.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
                         Text(Strings.listenMenu, fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.body2,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
@@ -2235,7 +2397,10 @@ private fun InlineField(
         decorationBox = { inner ->
             if (value.isEmpty() && placeholder != null) {
                 Box {
-                    Text(placeholder, style = MaterialTheme.typography.body2, color = Color.Gray)
+                    // maxLines: при нехватке ширины подсказка не должна
+                    // раздувать высоту поля построчным переносом (2026-11-27)
+                    Text(placeholder, style = MaterialTheme.typography.body2, color = Color.Gray,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                     inner()
                 }
             } else inner()

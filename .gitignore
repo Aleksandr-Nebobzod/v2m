@@ -28,6 +28,7 @@ basicpitch/src/basicpitch.cpp/vendor/
 
 # Временные файлы
 *.tmp
+temp/
 
 # Каталог сборки внутри клона (собирался upstream-код)
 basicpitch/src/basicpitch.cpp/CMakeFiles/

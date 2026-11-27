@@ -3,4 +3,5 @@
     <!-- Строки каркаса этапов 1–3 (заголовок, диагностика локали, ядро, prefs)
          удалены на этапе 4: экран рисует общий `App()` из :shared. -->
     <string name="app_name">v2m</string>
+    <string name="menu_button">Menu</string>
 </resources>
